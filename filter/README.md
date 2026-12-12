@@ -76,9 +76,12 @@ stmt, _ := engine.CompileToStatement(ctx, `has_task_list && visibility == "PUBLI
   `attachment` rows whose `memo_id` is the memo. `has_image` ORs the payload
   flag `property.hasInlineImage` (Markdown image syntax in the content) with an
   `EXISTS` over attachments whose `type` starts with `image/`, ignoring case.
-  These facts are read at query time because attachment binding changes without
-  the content changing; never copy them into the payload. Comparisons follow the
-  presence flags.
+  `has_video` and `has_audio` check bound attachments whose `type` starts with
+  `video/` or `audio/`, ignoring case. `has_reactions` checks `reaction.memo_id`,
+  and `has_comments` checks `memo_relation` rows with `related_memo_id = memo.id`
+  and `type = 'COMMENT'`. These facts are read at query time because related
+  rows change without the memo content changing; never copy them into the
+  payload. Comparisons follow the presence flags.
 - **String Matching** — `content.contains(x)`, `content.startsWith(x)`, and
   `content.endsWith(x)` render as case-insensitive `LIKE`/`ILIKE` with LIKE
   metacharacters (`%`, `_`, `\`) escaped. Available on scalar string fields whose

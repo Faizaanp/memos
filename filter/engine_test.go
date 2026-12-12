@@ -916,6 +916,26 @@ func TestRenderExistsComparisonsPerDialect(t *testing.T) {
 			DialectPostgres: "((memo.payload->'property'->>'hasInlineImage')::boolean IS TRUE OR " +
 				"EXISTS (SELECT 1 FROM attachment WHERE attachment.memo_id = memo.id AND LOWER(attachment.type) LIKE 'image/%'))",
 		},
+		"has_video": {
+			DialectSQLite:   "EXISTS (SELECT 1 FROM `attachment` WHERE `attachment`.`memo_id` = `memo`.`id` AND LOWER(`attachment`.`type`) LIKE 'video/%')",
+			DialectMySQL:    "EXISTS (SELECT 1 FROM `attachment` WHERE `attachment`.`memo_id` = `memo`.`id` AND LOWER(`attachment`.`type`) LIKE 'video/%')",
+			DialectPostgres: "EXISTS (SELECT 1 FROM attachment WHERE attachment.memo_id = memo.id AND LOWER(attachment.type) LIKE 'video/%')",
+		},
+		"has_audio": {
+			DialectSQLite:   "EXISTS (SELECT 1 FROM `attachment` WHERE `attachment`.`memo_id` = `memo`.`id` AND LOWER(`attachment`.`type`) LIKE 'audio/%')",
+			DialectMySQL:    "EXISTS (SELECT 1 FROM `attachment` WHERE `attachment`.`memo_id` = `memo`.`id` AND LOWER(`attachment`.`type`) LIKE 'audio/%')",
+			DialectPostgres: "EXISTS (SELECT 1 FROM attachment WHERE attachment.memo_id = memo.id AND LOWER(attachment.type) LIKE 'audio/%')",
+		},
+		"has_reactions": {
+			DialectSQLite:   "EXISTS (SELECT 1 FROM `reaction` WHERE `reaction`.`memo_id` = `memo`.`id`)",
+			DialectMySQL:    "EXISTS (SELECT 1 FROM `reaction` WHERE `reaction`.`memo_id` = `memo`.`id`)",
+			DialectPostgres: "EXISTS (SELECT 1 FROM reaction WHERE reaction.memo_id = memo.id)",
+		},
+		"has_comments": {
+			DialectSQLite:   "EXISTS (SELECT 1 FROM `memo_relation` WHERE `memo_relation`.`related_memo_id` = `memo`.`id` AND `memo_relation`.`type` = 'COMMENT')",
+			DialectMySQL:    "EXISTS (SELECT 1 FROM `memo_relation` WHERE `memo_relation`.`related_memo_id` = `memo`.`id` AND `memo_relation`.`type` = 'COMMENT')",
+			DialectPostgres: "EXISTS (SELECT 1 FROM memo_relation WHERE memo_relation.related_memo_id = memo.id AND memo_relation.type = 'COMMENT')",
+		},
 	}
 	for field, byDialect := range predicates {
 		for dialect, predicate := range byDialect {
@@ -945,9 +965,37 @@ func TestRenderExistsRejectsUnsupportedOperators(t *testing.T) {
 
 	engine, err := NewEngine(NewSchema())
 	require.NoError(t, err)
-	for _, expr := range []string{`has_image > false`, `has_attachments == "yes"`, `"image" in has_image`} {
+	for _, expr := range []string{
+		`has_image > false`,
+		`has_attachments == "yes"`,
+		`"image" in has_image`,
+		`has_video > false`,
+		`has_audio == "yes"`,
+		`has_reactions < true`,
+		`"comment" in has_comments`,
+	} {
 		_, err := engine.CompileToStatement(context.Background(), expr, RenderOptions{Dialect: DialectSQLite})
 		require.Error(t, err, expr)
+	}
+}
+
+func TestExistsPredicateRejectsUnsafeEqualValue(t *testing.T) {
+	t.Parallel()
+
+	r := newRenderer(NewSchema(), RenderOptions{Dialect: DialectSQLite})
+	for _, val := range []string{"", "COMMENT'", `COMMENT"`, `COMMENT\`} {
+		_, err := r.existsPredicate(Field{
+			Name: "bad_field",
+			Kind: FieldKindExists,
+			Related: &RelatedRows{
+				Table:       "memo_relation",
+				ForeignKey:  "related_memo_id",
+				Owner:       Column{Table: "memo", Name: "id"},
+				EqualColumn: "type",
+				EqualValue:  val,
+			},
+		})
+		require.Error(t, err, "expected unsafe EqualValue %q to be rejected", val)
 	}
 }
 
@@ -1010,6 +1058,96 @@ func TestExistsSQLiteBehavior(t *testing.T) {
 		{`has_image != true`, []int{1, 4, 7}},
 		{`has_attachments && !has_image`, []int{4}},
 		{`has_image && !has_attachments`, []int{2}},
+	}
+	for _, tc := range cases {
+		stmt, err := engine.CompileToStatement(context.Background(), tc.expr, RenderOptions{Dialect: DialectSQLite})
+		require.NoError(t, err, tc.expr)
+		require.Equal(t, tc.want, selectMemoIDs(t, db, stmt), tc.expr)
+	}
+}
+
+// TestExistsRelatedRowsSQLiteBehavior pins has_video, has_audio, has_reactions,
+// and has_comments against real SQLite tables, verifying case-insensitive MIME
+// matching, unbound attachments, relation direction, and COMMENT vs REFERENCE
+// filtering.
+func TestExistsRelatedRowsSQLiteBehavior(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	require.NoError(t, err)
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+
+	_, err = db.Exec(`CREATE TABLE memo (id INTEGER PRIMARY KEY, payload TEXT)`)
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE attachment (id INTEGER PRIMARY KEY, memo_id INTEGER, type TEXT NOT NULL DEFAULT '')`)
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE reaction (id INTEGER PRIMARY KEY, memo_id INTEGER NOT NULL, reaction_type TEXT NOT NULL)`)
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE memo_relation (memo_id INTEGER NOT NULL, related_memo_id INTEGER NOT NULL, type TEXT NOT NULL)`)
+	require.NoError(t, err)
+
+	for _, id := range []int{1, 2, 3, 4, 5, 6} {
+		_, err = db.Exec(`INSERT INTO memo (id, payload) VALUES (?, '{}')`, id)
+		require.NoError(t, err)
+	}
+	for _, att := range []struct {
+		memoID   any
+		mimeType string
+	}{
+		{2, "video/mp4"},
+		{3, "AUDIO/OGG"},
+		{4, "VIDEO/WEBM"},
+		{4, "audio/mpeg"},
+		{5, "image/png"},
+		{nil, "video/mp4"},  // unbound video
+		{nil, "audio/mpeg"}, // unbound audio
+	} {
+		_, err = db.Exec(`INSERT INTO attachment (memo_id, type) VALUES (?, ?)`, att.memoID, att.mimeType)
+		require.NoError(t, err)
+	}
+	for _, rx := range []struct {
+		memoID int
+		kind   string
+	}{
+		{2, "👍"},
+		{5, "❤️"},
+	} {
+		_, err = db.Exec(`INSERT INTO reaction (memo_id, reaction_type) VALUES (?, ?)`, rx.memoID, rx.kind)
+		require.NoError(t, err)
+	}
+	for _, rel := range []struct {
+		memoID        int
+		relatedMemoID int
+		kind          string
+	}{
+		{6, 2, "COMMENT"},   // memo 6 comments on memo 2 -> memo 2 has_comments, memo 6 does not
+		{3, 5, "REFERENCE"}, // memo 3 references memo 5 -> neither matches has_comments
+	} {
+		_, err = db.Exec(`INSERT INTO memo_relation (memo_id, related_memo_id, type) VALUES (?, ?, ?)`, rel.memoID, rel.relatedMemoID, rel.kind)
+		require.NoError(t, err)
+	}
+
+	engine, err := NewEngine(NewSchema())
+	require.NoError(t, err)
+
+	cases := []struct {
+		expr string
+		want []int
+	}{
+		{`has_video`, []int{2, 4}},
+		{`!has_video`, []int{1, 3, 5, 6}},
+		{`has_video == false`, []int{1, 3, 5, 6}},
+		{`has_audio`, []int{3, 4}},
+		{`!has_audio`, []int{1, 2, 5, 6}},
+		{`has_audio != true`, []int{1, 2, 5, 6}},
+		{`has_video && has_audio`, []int{4}},
+		{`has_video && !has_audio`, []int{2}},
+		{`has_reactions`, []int{2, 5}},
+		{`!has_reactions`, []int{1, 3, 4, 6}},
+		{`has_reactions == false`, []int{1, 3, 4, 6}},
+		{`has_comments`, []int{2}},
+		{`!has_comments`, []int{1, 3, 4, 5, 6}},
+		{`has_comments == false`, []int{1, 3, 4, 5, 6}},
+		{`has_comments && has_reactions`, []int{2}},
 	}
 	for _, tc := range cases {
 		stmt, err := engine.CompileToStatement(context.Background(), tc.expr, RenderOptions{Dialect: DialectSQLite})

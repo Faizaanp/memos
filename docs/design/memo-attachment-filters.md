@@ -287,3 +287,17 @@ now reads every memo ID in one query, `store.ListMemoIDs`, which selects only
 the `id` column in ID order, then rebuilds in batches of 100 by ID list as
 before. Listing memos without a limit would hold every memo's payload in memory
 for the length of that read.
+
+### 2026-12-12 (Unreleased) — Additional `FieldKindExists` filters
+
+Implemented the four relation-backed filter fields listed under Future work:
+
+- `has_video` and `has_audio`: `EXISTS` over `attachment` rows where
+  `attachment.memo_id = memo.id` and `LOWER(attachment.type)` starts with
+  `video/` or `audio/`, with no content payload half.
+- `has_reactions`: `EXISTS` over `reaction` rows where `reaction.memo_id = memo.id`.
+- `has_comments`: `EXISTS` over `memo_relation` rows where
+  `memo_relation.related_memo_id = memo.id AND memo_relation.type = 'COMMENT'`,
+  served by `idx_memo_relation_related_type_memo`. `RelatedRows` gains
+  `EqualColumn` and `EqualValue` (rejecting empty values, quotes, and
+  backslashes) alongside `PrefixColumn` and `Prefix`.

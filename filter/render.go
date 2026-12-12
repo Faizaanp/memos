@@ -818,6 +818,14 @@ func (r *renderer) existsPredicate(field Field) (string, error) {
 			qualifyColumn(r.dialect, Column{Table: related.Table, Name: related.PrefixColumn}),
 			strings.ToLower(related.Prefix))
 	}
+	if related.EqualColumn != "" {
+		if related.EqualValue == "" || strings.ContainsAny(related.EqualValue, `'"\`) {
+			return "", errors.Errorf("field %q has an unsafe equality value %q", field.Name, related.EqualValue)
+		}
+		where += fmt.Sprintf(" AND %s = '%s'",
+			qualifyColumn(r.dialect, Column{Table: related.Table, Name: related.EqualColumn}),
+			related.EqualValue)
+	}
 	exists := fmt.Sprintf("EXISTS (SELECT 1 FROM %s WHERE %s)", quoteTable(r.dialect, related.Table), where)
 	if len(field.JSONPath) == 0 {
 		return exists, nil

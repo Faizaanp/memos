@@ -62,6 +62,11 @@ type RelatedRows struct {
 	// constant and must not contain quotes or LIKE wildcards.
 	PrefixColumn string
 	Prefix       string
+	// EqualColumn and EqualValue, when set, keep only related rows whose
+	// EqualColumn equals EqualValue. EqualValue is a schema constant and
+	// must not contain quotes or backslashes.
+	EqualColumn string
+	EqualValue  string
 }
 
 // Field captures the schema metadata for an exposed CEL identifier.
@@ -353,6 +358,71 @@ func NewSchema() Schema {
 				CompareNeq: true,
 			},
 		},
+		"has_video": {
+			Name: "has_video",
+			Kind: FieldKindExists,
+			Type: FieldTypeBool,
+			Related: &RelatedRows{
+				Table:        "attachment",
+				ForeignKey:   "memo_id",
+				Owner:        Column{Table: "memo", Name: "id"},
+				PrefixColumn: "type",
+				Prefix:       "video/",
+			},
+			AllowedComparisonOps: map[ComparisonOperator]bool{
+				CompareEq:  true,
+				CompareNeq: true,
+			},
+		},
+		"has_audio": {
+			Name: "has_audio",
+			Kind: FieldKindExists,
+			Type: FieldTypeBool,
+			Related: &RelatedRows{
+				Table:        "attachment",
+				ForeignKey:   "memo_id",
+				Owner:        Column{Table: "memo", Name: "id"},
+				PrefixColumn: "type",
+				Prefix:       "audio/",
+			},
+			AllowedComparisonOps: map[ComparisonOperator]bool{
+				CompareEq:  true,
+				CompareNeq: true,
+			},
+		},
+		"has_reactions": {
+			Name: "has_reactions",
+			Kind: FieldKindExists,
+			Type: FieldTypeBool,
+			Related: &RelatedRows{
+				Table:      "reaction",
+				ForeignKey: "memo_id",
+				Owner:      Column{Table: "memo", Name: "id"},
+			},
+			AllowedComparisonOps: map[ComparisonOperator]bool{
+				CompareEq:  true,
+				CompareNeq: true,
+			},
+		},
+		// Comments are stored in memo_relation with related_memo_id pointing to
+		// the parent memo and type = 'COMMENT', covered by
+		// idx_memo_relation_related_type_memo.
+		"has_comments": {
+			Name: "has_comments",
+			Kind: FieldKindExists,
+			Type: FieldTypeBool,
+			Related: &RelatedRows{
+				Table:       "memo_relation",
+				ForeignKey:  "related_memo_id",
+				Owner:       Column{Table: "memo", Name: "id"},
+				EqualColumn: "type",
+				EqualValue:  "COMMENT",
+			},
+			AllowedComparisonOps: map[ComparisonOperator]bool{
+				CompareEq:  true,
+				CompareNeq: true,
+			},
+		},
 	}
 
 	envOptions := []cel.EnvOption{
@@ -377,6 +447,10 @@ func NewSchema() Schema {
 		cel.Variable("has_location", cel.BoolType),
 		cel.Variable("has_attachments", cel.BoolType),
 		cel.Variable("has_image", cel.BoolType),
+		cel.Variable("has_video", cel.BoolType),
+		cel.Variable("has_audio", cel.BoolType),
+		cel.Variable("has_reactions", cel.BoolType),
+		cel.Variable("has_comments", cel.BoolType),
 		cel.Variable("now", cel.TimestampType),
 		ext.Sets(),
 		cel.ASTValidators(cel.ValidateRegexLiterals()),
